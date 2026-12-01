@@ -13,6 +13,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from bearing_codes import bearing_candidates
+from name_index import refine
+
 # Nhóm vật tư dạng đĩa: "fi N" với N nhỏ nghĩa là N cm (kho ghi "Đá cắt fi 10", "Đá mài fi 10" = 100 mm)
 _DISC_RE = re.compile(r"\b(đá\s*cắt|đá\s*mài|lưỡi\s*cắt|đĩa\s*cắt|đĩa\s*mài|đá\s*nhám)\b")
 _FI_RE = re.compile(r"(?:\bfi|\bphi|[øφ])\s*(\d+(?:\.\d+)?)(?!\w)")
@@ -95,6 +98,23 @@ def resolve_candidates(
     Nếu không, thử lại theo ngôn ngữ của thợ: (1) tên gốc đã chuẩn hóa đơn vị; (2) tên chuẩn hóa của AI + quy cách.
     Chỉ thay kết quả khi cách thử lại đạt EXACT/GENERIC và điểm cao hơn rõ. Trả về (danh_sách_ứng_viên, ghi_chú).
     """
+    # Vòng bi / gối đỡ: so theo ký hiệu (tiền tố, số cơ bản, nắp che) thay vì so chữ
+    try:
+        bearing = bearing_candidates(t_goc, t_chuan, q_cach, df_master, top_k=top_k)
+        if bearing is not None:
+            return bearing, "đối chiếu theo ký hiệu vòng bi"
+    except Exception as e:
+        print(f"[worker_language] bỏ qua đối chiếu ký hiệu vòng bi do lỗi: {e}")
+    cands, note = _resolve_by_engine(primary, t_goc, t_chuan, q_cach, df_master, matcher_cls, input_price, top_k)
+    try:  # mọi nhóm vật tư: đúng tên viết khác → khớp; chặn khớp sai; gợi ý gần nhất
+        return refine(t_goc, t_chuan, q_cach, cands, _is_good(cands), df_master, top_k=top_k), note
+    except Exception as e:
+        print(f"[worker_language] bỏ qua chỉ mục tên kho do lỗi: {e}")
+    return cands, note
+
+
+def _resolve_by_engine(primary, t_goc, t_chuan, q_cach, df_master, matcher_cls, input_price, top_k):
+    """Cách dò bằng engine: giữ kết quả thường nếu đủ tốt, nếu không thử lại theo ngôn ngữ của thợ."""
     if _is_good(primary):
         return primary, ""
     try:

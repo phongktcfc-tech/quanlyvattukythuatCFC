@@ -9,6 +9,7 @@ Module này chỉ ĐỌC kết quả của engine, không sửa engine. app.py h
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from bearing_codes import judge_same_size, parse as parse_bearing, query_designation
 from worker_language import canon
 
 _SPEC_NUM_RE = re.compile(
@@ -40,6 +41,13 @@ def check_ai_claimed_match(query: str, code: str, name_by_code: Dict[str, str]) 
     if code not in name_by_code:
         return False, f"Mã {code} AI chọn không có trong kho — cần kiểm tra lại"
     stock_name = str(name_by_code[code])
+    # Vòng bi: so theo ký hiệu (số cơ bản + tiền tố + nắp che), không chỉ so số đứng riêng
+    q_bearing, k_bearing = query_designation(query), parse_bearing(stock_name)
+    if q_bearing and k_bearing:
+        verdict, why = judge_same_size(q_bearing, k_bearing)
+        if verdict == "KHỚP":
+            return True, ""
+        return False, f"AI chọn {code} '{stock_name}' nhưng {why}"
     c_nums = extract_spec_numbers(stock_name)
     q_nums = extract_spec_numbers(query)
     if c_nums and not c_nums.issubset(q_nums):
@@ -63,6 +71,10 @@ def decide_auto_match(query: str, best: Optional[Dict[str, Any]], strict_exact: 
     """
     if not best:
         return "MỚI", ""
+    if best.get("bearing_verdict"):  # ứng viên đã được xét theo ký hiệu vòng bi (bearing_codes)
+        return tuple(best["bearing_verdict"])
+    if best.get("verdict"):  # ứng viên đã được xét bởi chỉ mục tên kho (name_index)
+        return tuple(best["verdict"])
     tier = best.get("tier")
     score = float(best.get("score", 0) or 0)
     reasons = " ".join(str(r) for r in (best.get("reasons") or []))

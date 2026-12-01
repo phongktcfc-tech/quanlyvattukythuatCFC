@@ -42,7 +42,7 @@ def main():
     def run(t_goc, t_chuan, q_cach):
         p = primary(f"{t_goc} {q_cach}".strip())
         c, _ = w.resolve_candidates(p, t_goc, t_chuan, q_cach, df, M)
-        return c[0]
+        return c[0] if c else None
 
     c = run("Mũi khoan Nachi 8.5mm", "Mũi khoan thép gió", "8.5mm")
     assert c["ma"] == "03.9008" and c["tier"] == "EXACT_MATCH", c
