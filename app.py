@@ -62,7 +62,7 @@ def _refresh_local_modules(names):
                 _mod._loaded_mtime = _mtime
         except Exception as _reload_err:
             print(f"[reload] Không nạp lại được {_name}: {_reload_err}")
-_refresh_local_modules(["secrets_config", "worker_language", "auto_match_gate", "persistent_store", "agent2_manager"])
+_refresh_local_modules(["secrets_config", "bearing_codes", "worker_language","auto_match_gate", "persistent_store", "agent2_manager"])
 
 import agent2_manager
 from sku_matching_engine import UniversalTechnicalSKUMatcher
