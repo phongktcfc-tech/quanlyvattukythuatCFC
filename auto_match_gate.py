@@ -73,6 +73,8 @@ def decide_auto_match(query: str, best: Optional[Dict[str, Any]], strict_exact: 
         return "MỚI", ""
     if best.get("bearing_verdict"):  # ứng viên đã được xét theo ký hiệu vòng bi (bearing_codes)
         return tuple(best["bearing_verdict"])
+    if best.get("verdict"):  # ứng viên đã được xét bởi chỉ mục tên kho (name_index)
+        return tuple(best["verdict"])
     tier = best.get("tier")
     score = float(best.get("score", 0) or 0)
     reasons = " ".join(str(r) for r in (best.get("reasons") or []))
