@@ -33,7 +33,8 @@ _ORIGIN_RE = re.compile(
 _CONTRASTS = [
     {"co", "nối", "t", "lơi", "giảm", "bích", "kép", "bít", "van", "ống"},
     {"nhựa", "inox", "thép", "kẽm", "đồng", "gang", "nhôm", "composite", "cao", "pvc", "ppr", "pu", "hdpe"},
-    {"1pha", "2pha", "3pha"}, {"trong", "ngoài"}, {"bi", "bướm", "cổng", "cầu", "phao", "lavabo", "chiều"},
+    {"1pha", "2pha", "3pha"}, {"trong", "ngoài"},
+    {"bi", "bướm", "cổng", "cầu", "phao", "lavabo", "chiều", "góc", "y", "kim", "màng", "xả", "giảm"},  # kiểu van: "Van góc" ≠ "Van bi"
     {"tròn", "hộp", "vuông", "la", "tấm", "láp", "góc", "i", "u", "v", "h"}, {"led", "huỳnh", "compact"},
     {"lơi", "máng", "hàn", "ren"},
 ]
@@ -75,7 +76,23 @@ def tokens(text: str) -> Tuple[Counter, Counter, Counter]:
                 nums[part] += 1
             elif part not in _STOP:
                 words[part] += 1
+    # Ống/phụ kiện đường ống: DN và đường kính ngoài là một cỡ (DN20 = phi 27); thêm cả hai để hai cách ghi so khớp nhau
+    if set(words) & _PIPE_WORDS:
+        if re.search(r"\bdn\s*\d", s):
+            for n in list(nums):
+                if n in _DN_TO_OD and str(_DN_TO_OD[n]) not in nums:
+                    nums[str(_DN_TO_OD[n])] += 1
+        if re.search(r"\bphi\b", s):
+            for n in list(nums):
+                if n in _OD_TO_DN and str(_OD_TO_DN[n]) not in nums:
+                    nums[str(_OD_TO_DN[n])] += 1
     return words, nums, units
+
+
+_DN_TO_OD = {"15": 21, "20": 27, "25": 34, "32": 42, "40": 49, "50": 60, "65": 76, "80": 90, "100": 114, "125": 140, "150": 168,
+             "200": 219, "250": 273, "300": 325}
+_OD_TO_DN = {str(v): int(k) for k, v in _DN_TO_OD.items()}
+_PIPE_WORDS = {"ống", "co", "t", "nối", "van", "bích", "lơi", "giảm", "kép", "lọc", "rắc", "măng", "mặt", "bẫy", "ren"}
 
 
 _CACHE: Dict[Any, Any] = {}
@@ -139,11 +156,16 @@ def similarity(q, row, idf, default_idf) -> float:
     weight = lambda ts: sum(idf.get(t, default_idf * 0.5) for t in ts)
     inter = weight(qs & ks)
     word = 2 * inter / (weight(qs) + weight(ks)) if (qs or ks) else 0.0
-    if not (qs & ks):
+    shared_part_no = any(len(k) >= 5 and k.isdigit() for k in qn if k in row["n"])
+    if not (qs & ks) and not shared_part_no:
         return 0.0
     union = sum((qn | row["n"]).values())  # đếm cả số lần xuất hiện của mỗi số
-    num = sum((qn & row["n"]).values()) / union if union else 1.0
-    score = min(0.99, 0.6 * word + 0.4 * num)  # 1.0 chỉ dành cho đúng cùng vật tư (is_same_item)
+    jaccard = sum((qn & row["n"]).values()) / union if union else 1.0
+    recall = sum((qn & row["n"]).values()) / sum(qn.values()) if qn else 1.0  # phiếu cần cỡ nào thì kho có đúng cỡ đó
+    num = 0.5 * jaccard + 0.5 * recall
+    score = min(0.99, 0.5 * word + 0.5 * num)  # cỡ đúng quan trọng ngang tên; 1.0 chỉ dành cho đúng cùng vật tư
+    if shared_part_no:
+        score = max(score, 0.78)  # trùng số hiệu phụ tùng (vd 244111) → rất có thể cùng một món, để kỹ sư xác nhận
     for group in _CONTRASTS:
         a, b = qs & group, ks & group
         if a and b and not (a & b):
@@ -222,7 +244,12 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
         out = [_candidate(by_code[m], min(84.0, ranked[m] * 85), "SIMILAR_MISMATCH",
                           conflicts(primary_q, by_code[m]) or "gợi ý gần giống", None) for m in order if m != skip]
         seen = {skip} | {c["ma"] for c in out}
-        out += [c for c in engine if c["ma"] not in seen and ranked and c.get("score", 0) >= 50]
+        for c in engine:  # mã engine gợi ý mà chỉ mục chưa xếp: tính lại điểm theo cùng thước đo để danh sách đúng thứ tự
+            if c["ma"] not in seen and c["ma"] in by_code:
+                sc = max(similarity(tokens(t), by_code[c["ma"]], idf, default_idf) for t in queries)
+                if sc >= 0.3:
+                    out.append(_candidate(by_code[c["ma"]], min(84.0, sc * 85), "SIMILAR_MISMATCH", "gợi ý gần giống", None))
+        out.sort(key=lambda c: -c["score"])
         return out[: top_k - 1]
 
     # 2. Engine định tự khớp: chỉ cho qua khi không mâu thuẫn và không có mã khác giống hơn hẳn
@@ -244,7 +271,8 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
     why = conflicts(primary_q, top)
     hard = why and (why.startswith("khác thông số") or why.startswith("khác loại"))
     sure = ranked[top["ma"]]
-    if not hard and sure >= 0.72:
+    covers = bool(top["n"]) and set(top["n"]) <= set(primary_q[1]) and bool(set(top["w"]) & set(primary_q[0]))  # đủ cỡ + chung loại
+    if not hard and (sure >= 0.72 or (sure >= 0.5 and covers)):
         verdict, note = "CẦN_XÁC_NHẬN", f"rất giống {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + ", kỹ sư xác nhận"
     else:
         verdict, note = "MỚI", f"gần nhất {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + " (chỉ tham khảo)"
