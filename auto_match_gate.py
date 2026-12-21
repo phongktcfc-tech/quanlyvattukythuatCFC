@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 from bearing_codes import judge_same_size, parse as parse_bearing, query_designation
+from name_index import conflicts, tokens
 from worker_language import canon
 
 _SPEC_NUM_RE = re.compile(
@@ -48,9 +49,17 @@ def check_ai_claimed_match(query: str, code: str, name_by_code: Dict[str, str]) 
         if verdict == "KHỚP":
             return True, ""
         return False, f"AI chọn {code} '{stock_name}' nhưng {why}"
+    # Mọi nhóm: tên kho phải cùng loại (van góc ≠ van bi, co ≠ nối, nhựa ≠ inox) và cùng cỡ với dòng phiếu
+    try:
+        why = conflicts(tokens(query), {k: v for k, v in zip(("w", "n", "u"), tokens(stock_name))})
+    except Exception:
+        why = None
+    if why:
+        return False, f"AI chọn {code} '{stock_name}' nhưng {why}"
     c_nums = extract_spec_numbers(stock_name)
     q_nums = extract_spec_numbers(query)
-    if c_nums and not c_nums.issubset(q_nums):
+    if c_nums and not c_nums.issubset(q_nums) and not any(
+            set(tokens(query)[1]) >= set(tokens(stock_name)[1]) for _ in (0,)):
         missing = ", ".join(sorted(c_nums - q_nums))
         return False, f"AI chọn {code} '{stock_name}' nhưng lệch thông số (kho có {missing} mà chứng từ không có)"
     return True, ""
