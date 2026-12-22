@@ -10,7 +10,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 from bearing_codes import judge_same_size, parse as parse_bearing, query_designation
-from name_index import conflicts, tokens
+from name_index import conflicts, tokens, underspecified
 from worker_language import canon
 
 _SPEC_NUM_RE = re.compile(
@@ -51,7 +51,8 @@ def check_ai_claimed_match(query: str, code: str, name_by_code: Dict[str, str]) 
         return False, f"AI chọn {code} '{stock_name}' nhưng {why}"
     # Mọi nhóm: tên kho phải cùng loại (van góc ≠ van bi, co ≠ nối, nhựa ≠ inox) và cùng cỡ với dòng phiếu
     try:
-        why = conflicts(tokens(query), {k: v for k, v in zip(("w", "n", "u"), tokens(stock_name))})
+        stock_row = {k: v for k, v in zip(("w", "n", "u"), tokens(stock_name))}
+        why = conflicts(tokens(query), stock_row) or underspecified(tokens(query), stock_row)
     except Exception:
         why = None
     if why:

@@ -23,6 +23,7 @@ _SYNONYMS = [
     (r"dây\s*cu[\s\-]*roa|dây\s*đai\s*thang", "dây curoa"), (r"\brelay\b|\brơ\s*le\b", "rơle"), (r"\bmotor\b|\bmô\s*tơ\b", "động cơ"),
     (r"\bcút\b", "co"), (r"măng\s*[sx]ông|khâu\s*nối", "nối"), (r"\btole\b|\btôn\b", "thép"), (r"ống\s*thép", "thép ống"),
     (r"\bcờ\s*lê\b", "clê"), (r"mặt\s*bích", "bích"), (r"keo\s*dán", "keo"), (r"máy\s*bơm", "bơm"), (r"bóng\s*đèn", "bóng"),
+    (r"côn\s*(?:thu|giảm)|bầu\s*giảm|\bchuyển(?=\s+(?:thép|inox|nhựa|đồng|hàn|bm|ren|phi|sch|[øφ\d]))", "giảm"),  # đầu chuyển cỡ ống
     (r"đồng\s*hồ\s*đo", "đồng hồ"), (r"tắc\s*kê\s*nở", "tắc kê"), (r"\bm\.\s*khoan\b", "mũi khoan"), (r"\bgiối\b", "gối"),
     (r"\btê\b", "t"), (r"\binox\s*(201|304|316)\b", r"inox \1"), (r"\bfi\b|\bphi\b|[øφ]", " phi "), (r"\bthép\s+gió\b", "thép"),
 ]
@@ -34,9 +35,9 @@ _CONTRASTS = [
     {"co", "nối", "t", "lơi", "giảm", "bích", "kép", "bít", "van", "ống"},
     {"nhựa", "inox", "thép", "kẽm", "đồng", "gang", "nhôm", "composite", "cao", "pvc", "ppr", "pu", "hdpe"},
     {"1pha", "2pha", "3pha"}, {"trong", "ngoài"},
-    {"bi", "bướm", "cổng", "cầu", "phao", "lavabo", "chiều", "góc", "y", "kim", "màng", "xả", "giảm"},  # kiểu van: "Van góc" ≠ "Van bi"
+    {"bi", "bướm", "cổng", "cầu", "phao", "lavabo", "chiều", "góc", "y", "kim", "màng", "xả", "giảm", "hơi"},  # kiểu van: "Van góc" ≠ "Van bi"
     {"tròn", "hộp", "vuông", "la", "tấm", "láp", "góc", "i", "u", "v", "h"}, {"led", "huỳnh", "compact"},
-    {"lơi", "máng", "hàn", "ren"},
+    {"lơi", "máng", "hàn", "ren"}, {"đen", "kẽm"},
 ]
 _UNIT_RE = re.compile(r"^(\d+(?:\.\d+)?)(mm|cm|m|kw|hp|w|kva|va|v|a|kg|g|l|bar|rpm|t|khz|hz|mm2|ly)?$")
 _STOP = {"x", "và", "loại", "dùng", "cho", "cái", "bộ", "kt", "khổ", "cây", "kích", "thước", "đk", "đường", "kính", "quy", "cách", "phi"}
@@ -52,6 +53,7 @@ def tokens(text: str) -> Tuple[Counter, Counter, Counter]:
     s = s.replace("+", " kèm ")  # "Rơle + đế" khác "Đế rơle"
     for pat, rep in _SYNONYMS:
         s = re.sub(pat, rep, s)
+    s = _pipe_text(s)
     s = re.sub(r"\b([123])\s*(?:pha|p)\b", r"\1pha", s)
     s = re.sub(r"(?<=\d)\s*[x*×]\s*(?=\d)", " ", s)
     s = re.sub(r"(\d+(?:\.\d+)?)\s*(?:ly|li)\b", r"\1mm", s)
@@ -68,7 +70,7 @@ def tokens(text: str) -> Tuple[Counter, Counter, Counter]:
             if m.group(2) and m.group(2) not in ("mm", "ly"):
                 units[m.group(2)] += 1
             continue
-        if t in ("1pha", "2pha", "3pha"):
+        if t in ("1pha", "2pha", "3pha") or _GRADE_RE.match(t):
             words[t] += 1
             continue
         for part in re.findall(r"[^\W\d_]+|\d+(?:\.\d+)?", t) if re.search(r"\d", t) else [t]:
@@ -93,6 +95,74 @@ _DN_TO_OD = {"15": 21, "20": 27, "25": 34, "32": 42, "40": 49, "50": 60, "65": 7
              "200": 219, "250": 273, "300": 325}
 _OD_TO_DN = {str(v): int(k) for k, v in _DN_TO_OD.items()}
 _PIPE_WORDS = {"ống", "co", "t", "nối", "van", "bích", "lơi", "giảm", "kép", "lọc", "rắc", "măng", "mặt", "bẫy", "ren"}
+
+# Đường kính ngoài thật (mm) và cỡ inch của ống → cỡ gọi trong kho
+_REAL_OD = {"21.3": 21, "26.7": 27, "26.9": 27, "33.4": 34, "33.7": 34, "42.2": 42, "42.4": 42, "48.3": 49, "60.3": 60, "76.1": 76,
+            "88.9": 90, "114.3": 114, "139.7": 140, "141.3": 140, "168.3": 168, "219.1": 219, "273.1": 273, "323.9": 325}
+_INCH_TO_DN = {"1/2": 15, "3/4": 20, "1": 25, "1.1/4": 32, "1.1/2": 40, "2": 50, "2.1/2": 65, "3": 80, "4": 100, "5": 125, "6": 150,
+               "8": 200, "10": 250, "12": 300}
+_PIPE_RE = re.compile(r"\b(?:" + "|".join(sorted(_PIPE_WORDS)) + r")\b")
+_REAL_OD_RE = re.compile(r"(?<![\d.])(" + "|".join(re.escape(k) for k in _REAL_OD) + r")(?!\d)")
+_INCH_RE = re.compile(r"(?<![\d./])((?:[12][.\s\-])?\d/\d|\d{1,2})\s*(?:\"|”|″|''|inch\b)")
+_GRADE_RE = re.compile(r"^(?:sch|ansi)\d+$")  # cấp độ dày / cấp áp: là chủng loại, không phải kích thước
+_METAL = {"thép", "inox", "kẽm", "đồng", "gang", "nhôm"}
+_PLASTIC = {"nhựa", "bm", "pvc", "upvc", "ppr", "hdpe", "pu"}  # bm = ống nhựa Bình Minh
+_KINDS = {"co", "t", "nối", "van", "bích", "lơi", "giảm", "kép", "lọc", "rắc", "bẫy", "ống"}
+
+
+def _pipe_text(s: str) -> str:
+    """Đưa cỡ ống về cách gọi chung: SCH 80, ANSI#300, 60.3 = phi 60, 1.1/2" = DN40, bỏ 'co 90 độ'."""
+    s = re.sub(r"\bsch\s*(\d+)s?\b", r" sch\1 ", s)
+    s = re.sub(r"\b(?:ansi|class)\s*#?\s*(\d+)\b", r" ansi\1 ", s)
+    if not _PIPE_RE.search(s):
+        return s
+    s = re.sub(r"\b90\s*(?:độ\b|°)", " ", s)
+    s = _REAL_OD_RE.sub(lambda m: f" phi {_REAL_OD[m.group(1)]} ", s)
+    return _INCH_RE.sub(lambda m: (lambda dn: f" dn {dn} " if dn else m.group(0))(_INCH_TO_DN.get(re.sub(r"[\s\-]", ".", m.group(1)))), s)
+
+
+def pipe_kind(words) -> str:
+    """Loại vật tư đường ống theo từ đứng đầu tên ('' nếu không phải đường ống)."""
+    seq = list(words)
+    if seq[:2] == ["thép", "ống"]:
+        return "ống"
+    head = seq[0] if seq else ""
+    if head == "nối" and "giảm" in seq:
+        return "giảm"
+    return ("co" if head == "lơi" else head) if head in _KINDS else ""
+
+
+def pipe_sizes(nums) -> set:
+    """Các đường kính ống danh nghĩa có trong tên (DN đã được tokens() quy ra phi)."""
+    return set(nums) & set(_OD_TO_DN)
+
+
+def same_pipe_part(q, row) -> bool:
+    """Cùng loại phụ kiện và cùng (các) cỡ ống."""
+    kind, sizes = pipe_kind(q[0]), pipe_sizes(q[1])
+    return bool(kind and sizes) and kind == pipe_kind(row["w"]) and sizes == pipe_sizes(row["n"])
+
+
+def metal_vs_plastic(words, row) -> bool:
+    """Phiếu là đồ kim loại (hoặc có cấp áp ANSI) mà mã kho là đồ nhựa, hoặc ngược lại."""
+    q, k = set(words), set(row["w"])
+    q_metal, q_plastic = bool(q & _METAL) or any(t.startswith("ansi") for t in q), bool(q & _PLASTIC)
+    k_metal, k_plastic = bool(k & _METAL), bool(k & _PLASTIC)
+    return bool(pipe_kind(row["w"])) and ((q_metal and not q_plastic and k_plastic and not k_metal)
+                                          or (q_plastic and not q_metal and k_metal and not k_plastic))
+
+
+def underspecified(q, row) -> Optional[str]:
+    """Đồ đường ống: phiếu ghi vật liệu / SCH / ANSI mà tên kho bỏ trống → chưa đủ căn cứ để tự khớp."""
+    if not pipe_kind(q[0]) or not pipe_kind(row["w"]):
+        return None
+    qs, ks = set(q[0]), set(row["w"])
+    if qs & (_METAL | _PLASTIC) and not ks & (_METAL | _PLASTIC):
+        return "tên kho không ghi vật liệu"
+    grade = sorted(t.upper() for t in qs if _GRADE_RE.match(t))
+    if grade and not any(_GRADE_RE.match(t) for t in ks):
+        return f"tên kho không ghi {'/'.join(grade)}"
+    return None
 
 
 _CACHE: Dict[Any, Any] = {}
@@ -133,6 +203,20 @@ def conflicts(q, row) -> Optional[str]:
     """Lý do hai bên là vật tư khác nhau (None nếu không thấy mâu thuẫn)."""
     qw, qn, qu = q
     extra_q, extra_k = qn - row["n"], row["n"] - qn  # so cả số lần xuất hiện: 23/21 ≠ 21/21, "la 2 (2x3)" ≠ "la 3 (2x3)"
+    kinds = pipe_kind(qw), pipe_kind(row["w"])
+    if all(kinds):
+        if kinds[0] != kinds[1]:
+            return f"khác loại ({kinds[0]} ↔ {kinds[1]})"
+        qz, kz = pipe_sizes(qn), pipe_sizes(row["n"])
+        if qz and kz and qz != kz:
+            return f"khác thông số (cỡ ống {'/'.join(sorted(qz))} ↔ {'/'.join(sorted(kz))})"
+        if metal_vs_plastic(qw, row):
+            return "khác loại (kim loại ↔ nhựa)"
+        qg, kg = ({t for t in w if _GRADE_RE.match(t)} for w in (qw, row["w"]))
+        if qg and kg and not qg & kg:
+            return f"khác loại ({'/'.join(sorted(qg))} ↔ {'/'.join(sorted(kg))})"
+        if kg and not qg:
+            return f"phiếu thiếu thông số {'/'.join(sorted(kg))} so với tên kho"
     if extra_q and extra_k:
         return f"khác thông số ({', '.join(sorted(extra_q))} ↔ {', '.join(sorted(extra_k))})"
     if set(row["n"]) - set(qn):
@@ -170,6 +254,12 @@ def similarity(q, row, idf, default_idf) -> float:
         a, b = qs & group, ks & group
         if a and b and not (a & b):
             score *= 0.6
+    kinds = pipe_kind(qw), pipe_kind(row["w"])
+    if all(kinds):  # đường ống: cùng loại + cùng cỡ phải đứng trên món trùng nhiều chữ mà khác cỡ
+        if same_pipe_part(q, row):
+            score = min(0.99, score + 0.15)
+        elif kinds[0] != kinds[1] or (pipe_sizes(qn) and pipe_sizes(row["n"])):
+            score *= 0.7
     return score
 
 
@@ -199,7 +289,7 @@ def _candidate(row, score: float, tier: str, note: str, verdict: Optional[str]) 
 def _query_text(name: str, spec: str) -> str:
     """Tên + phần quy cách chưa có trong tên (AI hay chép lại thông số hai lần)."""
     nw, nn, _ = tokens(name)
-    extra = [p for p in str(spec or "").split() if (lambda t: bool(set(t[0]) - set(nw)) or bool(set(t[1]) - set(nn)))(tokens(p))]
+    extra = [p for p in str(spec or "").split() if (lambda t: bool(set(t[0]) - set(nw)) or bool(set(t[1]) - set(nn)))(tokens(f"{name} {p}"))]
     return f"{name} {' '.join(extra)}".strip()
 
 
@@ -230,14 +320,20 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
             return [_candidate(first, 98.0, "EXACT_MATCH", note, "KHỚP")] + [
                 _candidate(r, 60.0, "SIMILAR_MISMATCH", "gợi ý gần giống", None) for r in rest[: top_k - 1]]
 
+    q_words = set(primary_q[0])  # vật liệu: lấy theo phiếu, phiếu không ghi thì theo tên chuẩn hóa
+    if not q_words & (_METAL | _PLASTIC):
+        q_words |= set(tokens(queries[-1])[0]) & (_METAL | _PLASTIC)
+
     ranked: Dict[str, float] = {}
     for text in queries:
-        for s, r in search(text, df, top_k=top_k + 3):
+        for s, r in search(text, df, top_k=top_k + 10):
             ranked[r["ma"]] = max(s, ranked.get(r["ma"], 0.0))
+    ranked = {m: s for m, s in ranked.items() if not metal_vs_plastic(q_words, by_code[m])}  # không gợi ý đồ nhựa cho đồ thép
     if not ranked:  # không có gì đủ giống: vẫn gợi ý mã gần nhất còn chung ít nhất một từ
         for text in queries:
-            for s, r in search(text, df, top_k=top_k, min_score=0.08):
-                ranked[r["ma"]] = max(s, ranked.get(r["ma"], 0.0))
+            for s, r in search(text, df, top_k=top_k + 10, min_score=0.08):
+                if not metal_vs_plastic(q_words, r):
+                    ranked[r["ma"]] = max(s, ranked.get(r["ma"], 0.0))
     order = sorted(ranked, key=lambda m: (-ranked[m], -by_code[m]["ton"], m))
 
     def suggestions(skip: str) -> List[Dict[str, Any]]:
@@ -245,7 +341,7 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
                           conflicts(primary_q, by_code[m]) or "gợi ý gần giống", None) for m in order if m != skip]
         seen = {skip} | {c["ma"] for c in out}
         for c in engine:  # mã engine gợi ý mà chỉ mục chưa xếp: tính lại điểm theo cùng thước đo để danh sách đúng thứ tự
-            if c["ma"] not in seen and c["ma"] in by_code:
+            if c["ma"] not in seen and c["ma"] in by_code and not metal_vs_plastic(q_words, by_code[c["ma"]]):
                 sc = max(similarity(tokens(t), by_code[c["ma"]], idf, default_idf) for t in queries)
                 if sc >= 0.3:
                     out.append(_candidate(by_code[c["ma"]], min(84.0, sc * 85), "SIMILAR_MISMATCH", "gợi ý gần giống", None))
@@ -260,8 +356,14 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
         qsets = [tokens(t) for t in queries]
         if all(conflicts(q, pick) for q in qsets):
             problem = conflicts(primary_q, pick) or conflicts(qsets[-1], pick)
+        elif metal_vs_plastic(q_words, pick):
+            problem = "khác loại (kim loại ↔ nhựa)"
         elif order and order[0] != pick["ma"] and ranked[order[0]] >= pick_score + 0.12:
             problem = f"có mã giống hơn: {order[0]} {by_code[order[0]]['ten']}"
+        vague = None if problem else next((u for u in (underspecified(q, pick) for q in qsets) if u), None)
+        if vague:
+            note = f"giống {pick['ma']} '{pick['ten']}' nhưng {vague}, kỹ sư xác nhận"
+            return [{**engine[0], "verdict": ("CẦN_XÁC_NHẬN", note)}] + suggestions(pick["ma"])
         if not problem:
             return [engine[0]] + suggestions(pick["ma"])
 
@@ -272,7 +374,7 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
     hard = why and (why.startswith("khác thông số") or why.startswith("khác loại"))
     sure = ranked[top["ma"]]
     covers = bool(top["n"]) and set(top["n"]) <= set(primary_q[1]) and bool(set(top["w"]) & set(primary_q[0]))  # đủ cỡ + chung loại
-    if not hard and (sure >= 0.72 or (sure >= 0.5 and covers)):
+    if not hard and (sure >= 0.72 or (sure >= 0.5 and covers) or same_pipe_part(primary_q, top)):
         verdict, note = "CẦN_XÁC_NHẬN", f"rất giống {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + ", kỹ sư xác nhận"
     else:
         verdict, note = "MỚI", f"gần nhất {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + " (chỉ tham khảo)"
