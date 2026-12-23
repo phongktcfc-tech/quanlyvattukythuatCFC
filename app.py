@@ -3181,6 +3181,8 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                             st.toast(f"✓ Đã phê duyệt và lưu {approved_count} mã mới vào kho vĩnh viễn!", icon="✅")
                             time.sleep(0.3)
                             st.rerun(scope="fragment")
+                elif n_xn > 0:
+                    st.markdown(f"<div style='text-align:center; padding: 7px 0; font-weight:700; color:#B91C1C; font-size:0.82rem; border:1px solid #EF4444; border-radius:9999px; background:#FEF2F2;'>CÒN {n_xn} DÒNG CẦN XÁC NHẬN</div>", unsafe_allow_html=True)
                 else:
                     st.markdown("<div style='text-align:center; padding: 7px 0; font-weight:700; color:#059669; font-size:0.82rem; border:1px solid #2ECC71; border-radius:9999px; background:rgba(22, 56, 40, 0.8);'>✓ ĐÃ CHUẨN HÓA 100%</div>", unsafe_allow_html=True)
             with c_tb4:

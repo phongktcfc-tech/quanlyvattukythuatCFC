@@ -25,7 +25,7 @@ _SYNONYMS = [
     (r"\bcờ\s*lê\b", "clê"), (r"mặt\s*bích", "bích"), (r"keo\s*dán", "keo"), (r"máy\s*bơm", "bơm"), (r"bóng\s*đèn", "bóng"),
     (r"côn\s*(?:thu|giảm)|bầu\s*giảm|\bchuyển(?=\s+(?:thép|inox|nhựa|đồng|hàn|bm|ren|phi|sch|[øφ\d]))", "giảm"),  # đầu chuyển cỡ ống
     (r"đồng\s*hồ\s*đo", "đồng hồ"), (r"tắc\s*kê\s*nở", "tắc kê"), (r"\bm\.\s*khoan\b", "mũi khoan"), (r"\bgiối\b", "gối"),
-    (r"\btê\b", "t"), (r"\binox\s*(201|304|316)\b", r"inox \1"), (r"\bfi\b|\bphi\b|[øφ]", " phi "), (r"\bthép\s+gió\b", "thép"),
+    (r"\bnối\s+(?:chữ\s+)?t\b", "t"), (r"\btê\b", "t"), (r"\binox\s*(201|304|316)\b", r"inox \1"), (r"\bfi\b|\bphi\b|[øφ]", " phi "), (r"\bthép\s+gió\b", "thép"),
 ]
 _ORIGIN_RE = re.compile(
     r"\b(?:hiệu|hãng|xuất\s*xứ|made\s*in)\s*:?\s*(?:trung\s*quốc|hàn\s*quốc|nhật\s*bản|việt\s*nam|đài\s*loan|[\w\-]+)"
@@ -43,11 +43,27 @@ _UNIT_RE = re.compile(r"^(\d+(?:\.\d+)?)(mm|cm|m|kw|hp|w|kva|va|v|a|kg|g|l|bar|r
 _STOP = {"x", "và", "loại", "dùng", "cho", "cái", "bộ", "kt", "khổ", "cây", "kích", "thước", "đk", "đường", "kính", "quy", "cách", "phi"}
 
 
+_M = r"(\d{1,2}(?:[.,]\d{1,2})?)\s*m(\d{1,2})?"  # 1m, 1.2m, 1m2 (= 1,2 m), 1m25
+_SHEET_RE = re.compile(r"\b(?:tấm|tole?|tôn|lưới|bạt|màng|banner|khổ)\b")
+
+
+def _sheet_size(text: str) -> str:
+    """Khổ tấm/lưới về mm: '1m0x1m2' = '1m x 1,2m' = '100x120cm' = '1000x1200'. '1m2' đứng riêng (mét vuông) giữ nguyên."""
+    mm = lambda a, frac=None: str(int(round(float(f"{a}.{frac}" if frac and a.isdigit() else a.replace(",", ".")) * 1000)))
+    s = str(text).lower()
+    s = re.sub(r"(?<![\w.,])" + _M + r"\s*[x*×]\s*" + _M + r"(?![\w²³])", lambda m: f"{mm(m[1], m[2])}x{mm(m[3], m[4])}", s)
+    if _SHEET_RE.search(s):  # "Thép tấm 8ly (1,5x6)m": hai số đều là mét
+        s = re.sub(r"(?<![\w.,*×])(?<!\dx)(?<!x )([1-3]|\d[.,]\d{1,2})\s*[x*×]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*\)?\s*m(?![\w²³])",
+                   lambda m: f"{mm(m[1])}x{mm(m[2])} ", s)
+    s = re.sub(r"\bkhổ\s*(\d)m(\d{1,2})(?!\w)", lambda m: f"khổ {mm(m[1], m[2])}", s)
+    return re.sub(r"(?<![\d.,x*×])(?<!x )(\d{1,3})\s*[x*×]\s*(\d{1,3})\s*cm\b", lambda m: f"{int(m[1]) * 10}x{int(m[2]) * 10}mm", s)
+
+
 def tokens(text: str) -> Tuple[Counter, Counter, Counter]:
     """(từ, số, đơn_vị) đã chuẩn hóa của một tên vật tư."""
     from worker_language import canon  # nhập tại chỗ vì worker_language cũng nhập module này
 
-    s = canon(unicodedata.normalize("NFC", str(text or "")))  # fi 10 (đá cắt) = 100mm, ly = mm, cm → mm
+    s = canon(_sheet_size(unicodedata.normalize("NFC", str(text or ""))))  # fi 10 (đá cắt) = 100mm, ly = mm, cm → mm
     s = _ORIGIN_RE.sub(" ", s)
     s = re.sub(r"(?<=\d),(?=\d)", ".", s)
     s = s.replace("+", " kèm ")  # "Rơle + đế" khác "Đế rơle"
@@ -152,11 +168,57 @@ def metal_vs_plastic(words, row) -> bool:
                                           or (q_plastic and not q_metal and k_metal and not k_plastic))
 
 
+# Tiếng đứng đầu chưa đủ nghĩa, phải lấy cả tiếng sau: "cầu dao" ≠ "cầu răng", "máy mài" ≠ "máy khoan"
+_TWO_PART_HEADS = {"may", "cau", "mo", "dong", "vong", "mui", "banh", "cong", "ban", "dien", "dieu", "cam", "bien", "co", "tac",
+                   "con", "lo", "dau", "bo", "o", "gia", "qua", "xi", "luc", "rong", "dia", "bu"}
+_HEAD_SYNONYMS = [(r"^(?:pt|phu tung|thiet bi|hoa chat) (?:may bao|may mat|may may|pccc|kcs) ", ""), (r"^(?:may bao|pccc) ", ""),
+                  (r"^(?:fos|phos|phot|sin)\b", "phot"), (r"^(?:ro|gio)?(?:ang|oang|ron)\b", "ron"), (r"^sen\b", "xich"),
+                  (r"^dia xich\b", "nhong"), (r"^(?:xilanh|xy lanh|ben hoi)\b", "xi lanh"), (r"^(?:pa lang|palang)\b", "palang"),
+                  (r"^(?:ong noi cot|dau cot|dau cos|cos)\b", "dau cos"), (r"^m khoan\b", "mui khoan"), (r"^tol\b", "thep"),
+                  (r"^bulong\b", "bulon"), (r"^om cam\b", "o cam"), (r"^kieng\b", "kinh")]
+
+
+def item_head(words) -> List[str]:
+    """Các tiếng đầu của tên món hàng (bỏ dấu, bỏ tiền tố 'PT may bao:'), dùng để biết đó là món gì."""
+    s = " ".join(w for w in words if len(w) > 1 or w == "t" or w == "ổ")
+    s = "".join(c for c in unicodedata.normalize("NFD", s.replace("đ", "d")) if unicodedata.category(c) != "Mn")
+    for pat, rep in _HEAD_SYNONYMS:
+        s = re.sub(pat, rep, s, count=1)
+    return s.split()
+
+
+_FIRST_ONLY = {"thep", "inox", "nhua", "nhom", "sat", "may"}  # đứng sau thì chỉ là vật liệu / máy dùng kèm: "Than máy mài" không phải máy mài
+
+
+def _named_in(head: List[str], other: List[str]) -> bool:
+    n = 2 if head[0] in _TWO_PART_HEADS and len(head) > 1 else 1
+    return any(other[i:i + n] == head[:n] for i in ((0,) if head[0] in _FIRST_ONLY else (0, 1)))  # "điện trở" ↔ "thanh điện trở", "than" ↔ "chổi than"
+
+
+def different_item(queries, row) -> Optional[str]:
+    """Tên món hàng khác hẳn nhau theo mọi cách ghi của dòng phiếu ('Ròng rọc treo cáp' ↔ 'Cáp thép')."""
+    k = item_head(row["w"])
+    for q in queries:
+        h = item_head(q[0])
+        if not h or not k or _named_in(h, k) or _named_in(k, h) or any(len(n) >= 5 and n.isdigit() and n in row["n"] for n in q[1]):
+            return None
+    return f"khác loại (phiếu là '{' '.join(list(queries[0][0])[:2])}', kho là '{' '.join(list(row['w'])[:3])}')"
+
+
+_VALVE_TYPES = {"chiều": "1 chiều", "bướm": "bướm", "cổng": "cổng", "cầu": "cầu", "góc": "góc", "phao": "phao", "kim": "kim",
+                "màng": "màng", "xả": "xả", "giảm": "giảm áp", "toàn": "an toàn", "từ": "điện từ"}
+
+
 def underspecified(q, row) -> Optional[str]:
-    """Đồ đường ống: phiếu ghi vật liệu / SCH / ANSI mà tên kho bỏ trống → chưa đủ căn cứ để tự khớp."""
+    """Đồ đường ống: phiếu ghi vật liệu / SCH / ANSI / kiểu van mà tên kho bỏ trống → chưa đủ căn cứ để tự khớp."""
     if not pipe_kind(q[0]) or not pipe_kind(row["w"]):
         return None
     qs, ks = set(q[0]), set(row["w"])
+    if pipe_kind(q[0]) == "van":
+        for a, b, who in ((qs, ks, "tên kho"), (ks, qs, "phiếu")):
+            missing = [v for t, v in _VALVE_TYPES.items() if t in a and t not in b]
+            if missing:
+                return f"{who} không ghi là van {missing[0]}"
     if qs & (_METAL | _PLASTIC) and not ks & (_METAL | _PLASTIC):
         return "tên kho không ghi vật liệu"
     grade = sorted(t.upper() for t in qs if _GRADE_RE.match(t))
@@ -289,6 +351,7 @@ def _candidate(row, score: float, tier: str, note: str, verdict: Optional[str]) 
 def _query_text(name: str, spec: str) -> str:
     """Tên + phần quy cách chưa có trong tên (AI hay chép lại thông số hai lần)."""
     nw, nn, _ = tokens(name)
+    spec = _sheet_size(spec or "")
     extra = [p for p in str(spec or "").split() if (lambda t: bool(set(t[0]) - set(nw)) or bool(set(t[1]) - set(nn)))(tokens(f"{name} {p}"))]
     return f"{name} {' '.join(extra)}".strip()
 
@@ -324,6 +387,8 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
     if not q_words & (_METAL | _PLASTIC):
         q_words |= set(tokens(queries[-1])[0]) & (_METAL | _PLASTIC)
 
+    qsets = [tokens(t) for t in queries]
+    other = lambda m: different_item(qsets, by_code[m])
     ranked: Dict[str, float] = {}
     for text in queries:
         for s, r in search(text, df, top_k=top_k + 10):
@@ -334,15 +399,17 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
             for s, r in search(text, df, top_k=top_k + 10, min_score=0.08):
                 if not metal_vs_plastic(q_words, r):
                     ranked[r["ma"]] = max(s, ranked.get(r["ma"], 0.0))
+    closest = max(ranked.values(), default=0.0)
+    ranked = {m: s * 0.6 if other(m) else s for m, s in ranked.items()}  # khác món hàng thì xếp sau dù trùng số
     order = sorted(ranked, key=lambda m: (-ranked[m], -by_code[m]["ton"], m))
 
     def suggestions(skip: str) -> List[Dict[str, Any]]:
         out = [_candidate(by_code[m], min(84.0, ranked[m] * 85), "SIMILAR_MISMATCH",
-                          conflicts(primary_q, by_code[m]) or "gợi ý gần giống", None) for m in order if m != skip]
+                          other(m) or conflicts(primary_q, by_code[m]) or "gợi ý gần giống", None) for m in order if m != skip]
         seen = {skip} | {c["ma"] for c in out}
         for c in engine:  # mã engine gợi ý mà chỉ mục chưa xếp: tính lại điểm theo cùng thước đo để danh sách đúng thứ tự
             if c["ma"] not in seen and c["ma"] in by_code and not metal_vs_plastic(q_words, by_code[c["ma"]]):
-                sc = max(similarity(tokens(t), by_code[c["ma"]], idf, default_idf) for t in queries)
+                sc = max(similarity(tokens(t), by_code[c["ma"]], idf, default_idf) for t in queries) * (0.6 if other(c["ma"]) else 1.0)
                 if sc >= 0.3:
                     out.append(_candidate(by_code[c["ma"]], min(84.0, sc * 85), "SIMILAR_MISMATCH", "gợi ý gần giống", None))
         out.sort(key=lambda c: -c["score"])
@@ -353,12 +420,13 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
         pick = by_code[engine[0]["ma"]]
         pick_score = max(similarity(tokens(t), pick, idf, default_idf) for t in queries)
         problem = None
-        qsets = [tokens(t) for t in queries]
         if all(conflicts(q, pick) for q in qsets):
             problem = conflicts(primary_q, pick) or conflicts(qsets[-1], pick)
+        elif other(pick["ma"]):
+            problem = other(pick["ma"])
         elif metal_vs_plastic(q_words, pick):
             problem = "khác loại (kim loại ↔ nhựa)"
-        elif order and order[0] != pick["ma"] and ranked[order[0]] >= pick_score + 0.12:
+        elif order and closest >= pick_score + 0.12:
             problem = f"có mã giống hơn: {order[0]} {by_code[order[0]]['ten']}"
         vague = None if problem else next((u for u in (underspecified(q, pick) for q in qsets) if u), None)
         if vague:
@@ -370,11 +438,13 @@ def refine(t_goc: str, t_chuan: str, q_cach: str, engine: List[Dict[str, Any]], 
     if not order:
         return []
     top = by_code[order[0]]
-    why = conflicts(primary_q, top)
+    why = other(top["ma"]) or conflicts(primary_q, top)
     hard = why and (why.startswith("khác thông số") or why.startswith("khác loại"))
     sure = ranked[top["ma"]]
     covers = bool(top["n"]) and set(top["n"]) <= set(primary_q[1]) and bool(set(top["w"]) & set(primary_q[0]))  # đủ cỡ + chung loại
-    if not hard and (sure >= 0.72 or (sure >= 0.5 and covers) or same_pipe_part(primary_q, top)):
+    goc_w, top_w = set(tokens(t_goc)[0]), set(top["w"]) - {"pt", "may", "bao"}  # tên kho không ghi cỡ nhưng nằm trọn trong tên trên phiếu
+    covers = covers or (sure >= 0.3 and not top["n"] and (len(top_w) >= 3 and top_w <= goc_w or len(top_w) == 2 and top_w == goc_w))
+    if not hard and (sure >= 0.72 or (sure >= (0.5 if top["n"] else 0.3) and covers) or same_pipe_part(primary_q, top)):
         verdict, note = "CẦN_XÁC_NHẬN", f"rất giống {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + ", kỹ sư xác nhận"
     else:
         verdict, note = "MỚI", f"gần nhất {top['ma']} '{top['ten']}'" + (f" — {why}" if why else "") + " (chỉ tham khảo)"
