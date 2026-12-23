@@ -62,12 +62,13 @@ def _refresh_local_modules(names):
                 _mod._loaded_mtime = _mtime
         except Exception as _reload_err:
             print(f"[reload] Không nạp lại được {_name}: {_reload_err}")
-_refresh_local_modules(["secrets_config", "bearing_codes", "name_index","worker_language","auto_match_gate", "persistent_store", "agent2_manager"])
+_refresh_local_modules(["secrets_config", "bearing_codes", "name_index","worker_language","auto_match_gate", "code_memory", "persistent_store", "agent2_manager"])
 
 import agent2_manager
 from sku_matching_engine import UniversalTechnicalSKUMatcher
 from auto_match_gate import decide_auto_match, check_ai_claimed_match, extract_spec_numbers
 from worker_language import resolve_candidates
+import code_memory
 from secrets_config import get_secret, clean_secret_value, SANITIZED_KEYS
 
 # ── PDF Parser ──
@@ -2762,6 +2763,11 @@ def run_agent1_background_worker(all_queue, df_master, corpus, model_name, task_
             idx_02 = 0
             # Tra tên kho theo mã để kiểm tra mã do AI tự chọn (check_ai_claimed_match)
             _name_by_code = dict(zip(df_master["Mã hàng"].astype(str).str.strip(), df_master["Tên hàng"].astype(str)))
+            try:  # mã kỹ sư đã xác nhận ở các phiếu trước
+                _confirmed_codes = code_memory.load(DB_PATH)
+            except Exception as mem_err:
+                print(f"[code_memory] không đọc được bộ nhớ mã: {mem_err}")
+                _confirmed_codes = []
 
             for i, r in enumerate(raw_collected_results, 1):
                 r["stt"] = i
@@ -2785,6 +2791,11 @@ def run_agent1_background_worker(all_queue, df_master, corpus, model_name, task_
                 candidates = get_candidate_matches(search_str, corpus, top_k=5, input_price=in_price)
                 # Cách tìm thường không ra mã → thử lại theo ngôn ngữ của thợ (fi 10 = 100mm, ly = mm, tên chuẩn hóa của AI)
                 candidates, _ = resolve_candidates(candidates, t_goc, t_chuan, q_cach, df_master, UniversalTechnicalSKUMatcher, input_price=in_price, top_k=5)
+                # Bộ nhớ mã do chính kỹ sư xác nhận (khác ALIAS_MEMORY cũ: có kiểm tra loại, cỡ, tên kho) — chủ dự án đã duyệt
+                try:
+                    candidates = code_memory.recall(candidates, t_goc, q_cach, _confirmed_codes, df_master, top_k=5)
+                except Exception as mem_err:
+                    print(f"[code_memory] bỏ qua do lỗi: {mem_err}")
                 r["candidates"] = candidates
                 best = candidates[0] if candidates else None
 
@@ -3319,6 +3330,7 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                                 "ton": c["ton"],
                                 "ly_do": c.get("ly_do", "")
                             }
+                        options_map["✏️ Mã đúng không có ở trên: tự nhập mã kho"] = {"type": "manual"}
 
                         c_info, c_sel, c_act = st.columns([3, 4.5, 1.3])
                         with c_info:
@@ -3333,6 +3345,28 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                             )
                         with c_act:
                             chosen_val = options_map.get(chosen_lbl, {})
+                            if chosen_val.get("type") == "manual":
+                                with c_sel:
+                                    typed_code = st.text_input(
+                                        f"Mã kho cho #{stt_num}",
+                                        placeholder="Nhập mã kho, ví dụ 03.9462 rồi nhấn Enter",
+                                        key=f"typed_code_{stt_num}_{item.get('chung_tu_goc')}",
+                                        label_visibility="collapsed"
+                                    ).strip()
+                                    if typed_code:
+                                        typed_rows = df_master[df_master["Mã hàng"].astype(str).str.strip() == typed_code]
+                                        if typed_rows.empty:
+                                            st.error(f"Không có mã {typed_code} trong kho")
+                                        else:
+                                            typed_ton = pd.to_numeric(typed_rows.iloc[0].get("Cuối kỳ SL"), errors="coerce")
+                                            chosen_val = {
+                                                "type": "candidate",
+                                                "code": typed_code,
+                                                "name": str(typed_rows.iloc[0]["Tên hàng"]).strip(),
+                                                "ton": 0 if pd.isna(typed_ton) else float(typed_ton),
+                                                "ly_do": "kỹ sư nhập mã"
+                                            }
+                                            st.caption(f"{typed_code}: **{chosen_val['name']}** (Tồn: {chosen_val['ton']:g})")
                             if chosen_val.get("type") == "candidate":
                                 if st.button("Áp dụng 🔁", key=f"btn_apply_{stt_num}_{item.get('chung_tu_goc')}", type="secondary", use_container_width=True):
                                     new_code = chosen_val["code"]
@@ -3357,6 +3391,8 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                                         source_doc=item.get("chung_tu_goc", ""),
                                         notes=f"Kỹ sư chọn từ gợi ý tương đương: {new_ly_do}"
                                     )
+                                    if code_memory.save(DB_PATH, t_raw, q_spec, new_code, new_name, item.get("chung_tu_goc", "")):
+                                        PERSIST.persist(DB_PATH, persistent_store.KIND_SQLITE)
 
                                     st.session_state["ag1_reconciled_results"] = res_list
                                     batch_file = save_batch_report_excel(res_list, f"{total_docs}_ChungTu")
@@ -3697,19 +3733,28 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                             st.error(f"Thất bại: {msg}")
 
         with col_alias_box:
-            aliases = get_all_aliases()
-            with st.expander(f"🧠 TỪ ĐIỂN ÁNH XẠ ĐÃ HỌC ({len(aliases)} MỤC ĐÃ NHỚ)", expanded=False):
+            confirmed = code_memory.load(DB_PATH)
+            with st.expander(f"🧠 MÃ ĐÃ XÁC NHẬN ({len(confirmed)} MỤC ĐÃ NHỚ)", expanded=False):
                 st.markdown("""
                 <div style="font-size: 0.8rem; color: #94a3b8; margin-bottom: 8px;">
-                    Danh sách từ vựng/tên gọi thợ thuyền đã học. Các lần quét sau gặp lại tên này sẽ tự động khớp 100% về mã kho đã lưu.
+                    Mã kho anh đã chọn ở tab "Đổi mã". Lần sau gặp đúng tên này, hệ thống tự khớp; nếu khác loại, khác cỡ hoặc tên kho đã đổi thì hỏi lại.
                 </div>
                 """, unsafe_allow_html=True)
-                if aliases:
-                    df_alias = pd.DataFrame(aliases)[["raw_name", "target_code", "target_name", "created_at"]]
-                    df_alias.columns = ["Tên chứng từ gốc", "Mã chuẩn kho", "Tên kỹ thuật chuẩn", "Thời gian học"]
-                    st.dataframe(df_alias, use_container_width=True, height=220)
+                if confirmed:
+                    df_conf = pd.DataFrame(confirmed)[["raw_name", "code", "stock_name", "confirmed_at"]]
+                    df_conf.columns = ["Tên trên phiếu", "Mã kho", "Tên trong kho", "Ngày xác nhận"]
+                    st.dataframe(df_conf, use_container_width=True, height=180, hide_index=True)
+                    forget_labels = {f"{m['raw_name']} → {m['code']} {m['stock_name']} (#{m['id']})": m["item_key"] for m in confirmed}
+                    forget_pick = st.selectbox("Xóa mục nhớ sai:", list(forget_labels), index=None,
+                                               placeholder="Chọn mục cần xóa...", key="sel_forget_code")
+                    if st.button("🗑️ Xóa mục nhớ này", key="btn_forget_code", disabled=not forget_pick):
+                        code_memory.forget(DB_PATH, forget_labels[forget_pick])
+                        PERSIST.persist(DB_PATH, persistent_store.KIND_SQLITE)
+                        st.toast("✓ Đã xóa mục nhớ", icon="✅")
+                        time.sleep(0.3)
+                        st.rerun()
                 else:
-                    st.info("Chưa có từ khóa học nào trong bộ nhớ. Khi duyệt mã mới ở Tab 1, hệ thống sẽ tự động ghi nhớ vào đây.")
+                    st.info("Chưa có mục nào. Ở tab kết quả đối chiếu, chọn mã rồi bấm Áp dụng, hệ thống sẽ ghi nhớ vào đây.")
 
     with tab_master:
         render_tab_master(df_master)
