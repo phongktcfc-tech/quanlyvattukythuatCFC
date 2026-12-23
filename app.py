@@ -62,13 +62,14 @@ def _refresh_local_modules(names):
                 _mod._loaded_mtime = _mtime
         except Exception as _reload_err:
             print(f"[reload] Không nạp lại được {_name}: {_reload_err}")
-_refresh_local_modules(["secrets_config", "bearing_codes", "name_index","worker_language","auto_match_gate", "code_memory", "persistent_store", "agent2_manager"])
+_refresh_local_modules(["secrets_config", "bearing_codes", "name_index","worker_language","auto_match_gate", "code_memory", "rescan", "persistent_store", "agent2_manager"])
 
 import agent2_manager
 from sku_matching_engine import UniversalTechnicalSKUMatcher
 from auto_match_gate import decide_auto_match, check_ai_claimed_match, extract_spec_numbers
 from worker_language import resolve_candidates
 import code_memory
+import rescan
 from secrets_config import get_secret, clean_secret_value, SANITIZED_KEYS
 
 # ── PDF Parser ──
@@ -3250,48 +3251,16 @@ def render_agent1_ui(df_master: pd.DataFrame, api_key: str = "", model_name: str
                         """, unsafe_allow_html=True)
                     with c_top_r:
                         if st.button("🔄 Quét lại kho với thuật toán mới", key="btn_rescan_smart_top", use_container_width=True):
-                            for it in res_list:
-                                t_r = it.get("ten_trich_xuat", "")
-                                q_s = it.get("quy_cach", "")
-                                try:
-                                    in_p = float(it.get("don_gia", 0) or 0)
-                                except Exception:
-                                    in_p = 0.0
-                                cands_new = get_candidate_matches(f"{t_r} {q_s}", corpus, top_k=5, input_price=in_p)
-                                it["candidates"] = cands_new
-                                best_new = cands_new[0] if cands_new else None
-                                sim_items = []
-                                for c in cands_new:
-                                    ly_do = f" [{c['ly_do']}]" if c.get("ly_do") else ""
-                                    alert_txt = f" {' '.join(c.get('data_alerts', []))}" if c.get("data_alerts") else ""
-                                    price_txt = f" | BQ: {c['don_gia_bq']:,.0f}đ" if c.get("don_gia_bq", 0) > 0 else ""
-                                    sim_items.append(f"• [{c['score']}%] {c['ma']}: {c['ten']} (Tồn: {c['ton']}{price_txt}{alert_txt}{ly_do})")
-                                it["goi_y_tuong_duong"] = "\n".join(sim_items) if sim_items else "Không có mã tương tự"
-                                if best_new and (best_new.get("tier") == "EXACT_MATCH" or best_new["score"] >= 75):
-                                    it["trang_thai"] = "KHỚP"
-                                    it["ma_vat_tu_cu"] = best_new["ma"]
-                                    it["ten_trong_kho"] = best_new["ten"]
-                                    it["ton_kho"] = best_new["ton"]
-                                    it["ma_de_xuat"] = "-"
-                                    alert_tag = f" {' '.join(best_new.get('data_alerts', []))}" if best_new.get("data_alerts") else ""
-                                    it["ghi_chu"] = f"✓ Khớp mã kho {best_new['ma']} ({best_new['ly_do']}){alert_tag}"
-                                    if in_p > 0 and best_new.get("don_gia_bq", 0) > 0:
-                                        diff = round(((in_p - best_new["don_gia_bq"]) / best_new["don_gia_bq"]) * 100, 1)
-                                        if abs(diff) >= 20:
-                                            sign = "+" if diff > 0 else ""
-                                            it["canh_bao_gia"] = f"⚠️ Giá lệch {sign}{diff}% (Xuất: {in_p:,.0f}đ vs BQ: {best_new['don_gia_bq']:,.0f}đ)"
-                                            it["ghi_chu"] += f" | {it['canh_bao_gia']}"
-                                elif best_new and (best_new.get("tier") == "GENERIC_MATCH" or best_new["score"] >= 60):
-                                    it["trang_thai"] = "KHỚP"
-                                    it["ma_vat_tu_cu"] = best_new["ma"]
-                                    it["ten_trong_kho"] = best_new["ten"]
-                                    it["ton_kho"] = best_new["ton"]
-                                    it["ma_de_xuat"] = "-"
-                                    it["ghi_chu"] = f"✓ Khớp danh mục chung mã {best_new['ma']} ({best_new['ly_do']})"
+                            try:
+                                confirmed_now = code_memory.load(DB_PATH)
+                            except Exception as mem_err:
+                                print(f"[code_memory] không đọc được bộ nhớ mã: {mem_err}")
+                                confirmed_now = []
+                            rs = rescan.rescan(res_list, df_master, corpus, get_candidate_matches, UniversalTechnicalSKUMatcher, confirmed_now, allocate_next_codes)
                             st.session_state["ag1_reconciled_results"] = res_list
                             batch_file = save_batch_report_excel(res_list, f"{total_docs}_ChungTu")
                             st.session_state["ag1_reconciled_file_path"] = str(batch_file)
-                            st.toast("✓ Đã quét lại toàn bộ danh sách bằng thuật toán mới!", icon="✅")
+                            st.toast(f"✓ Đã quét lại: {rs['doi']} dòng đổi kết quả, giữ nguyên {rs['giu']} dòng kỹ sư đã chọn" + (f", {rs['loi']} dòng lỗi giữ kết quả cũ" if rs['loi'] else ""), icon="✅")
                             time.sleep(0.3)
                             st.rerun(scope="fragment")
 
