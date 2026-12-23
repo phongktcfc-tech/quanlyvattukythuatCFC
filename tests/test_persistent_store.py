@@ -119,6 +119,29 @@ def main():
         assert len(m) == len(set(m)), "hợp nhất master bị trùng mã"
         assert (c3 / "backup" / "persist").exists(), "không có bản sao lưu trước khi hợp nhất"
 
+        # --- Cloud nhận code mới: git trả file về bản gốc trong repo NHƯNG manifest local còn nguyên (sự cố 23/12/2026)
+        for restarted in (True, False):  # tiến trình khởi động lại / vẫn đang chạy
+            be = FakeBackend()
+            c6 = t / f"deploy_{restarted}"
+            s6 = setup_instance(c6, be, ["01.0001"], ["01.0001"])
+            mf, dbf = c6 / "Master_Inventory" / "Master_Inventory.xlsx", c6 / "materials_memory.db"
+            shipped = mf.read_bytes(), dbf.read_bytes()
+            f, d = targets(c6); s6.startup_sync(f, d)
+            make_master(mf, ["01.0001", "03.MOI"]); make_db(dbf, ["03.MOI"])
+            s6.persist(mf, ps.KIND_MASTER); s6.persist(dbf, ps.KIND_SQLITE)
+            assert s6.flush()
+            saved = dict(be.files)
+            mf.write_bytes(shipped[0]); dbf.write_bytes(shipped[1])
+            s7 = ps.PersistentStore(c6, be) if restarted else s6
+            s7.startup_sync(f, d)
+            assert "03.MOI" in master_codes(mf), f"deploy làm mất tồn kho mới nạp (khởi động lại={restarted})"
+            assert "03.MOI" in db_codes(dbf)[0], f"deploy làm mất bộ nhớ mã (khởi động lại={restarted})"
+            assert all(be.files[k] == v for k, v in saved.items() if not k.startswith("_persist")), "deploy ghi đè dữ liệu đã lưu"
+            # Sau đó sửa tiếp trên máy vẫn phải được đẩy lên như thường
+            make_master(mf, ["01.0001", "03.MOI", "03.SAU"])
+            ps.PersistentStore(c6, be).startup_sync(f, d)
+            assert be.files["Master_Inventory/Master_Inventory.xlsx"] == ps.file_sha(mf), "sửa đổi thật ở local không được đẩy lên"
+
         # --- Lỗi mạng: app vẫn chạy bằng dữ liệu local
         class Broken(FakeBackend):
             def ensure_branch(self): raise RuntimeError("mất mạng")

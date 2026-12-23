@@ -228,7 +228,10 @@ class PersistentStore:
     # ── đồng bộ khởi động ──
     def startup_sync(self, files: dict[Path, str], dirs: dict[Path, str]) -> None:
         """files: {đường_dẫn_file: KIND}; dirs: {thư_mục: KIND} (đồng bộ mọi file bên trong)."""
-        if not self.enabled or self.synced:
+        if not self.enabled:
+            return
+        if self.synced:
+            self._restore_reverted(files)
             return
         with self._lock:
             try:
@@ -295,7 +298,7 @@ class PersistentStore:
             path.write_bytes(self.backend.get_blob(remote))
             self._local_manifest[rel] = remote
             return
-        if local == base:  # local không đổi từ lần đồng bộ trước → remote mới hơn
+        if local == base or self._is_shipped(rel, local):  # local không đổi, hoặc bị deploy trả về bản gốc → remote mới hơn
             self._backup_local(path)
             path.write_bytes(self.backend.get_blob(remote))
             self._local_manifest[rel] = remote
@@ -339,6 +342,25 @@ class PersistentStore:
             new_sha = self.backend.put_file(rel, data, self._remote.get(rel), f"data: cập nhật {rel}")
         self._remote[rel] = new_sha
         self._local_manifest[rel] = new_sha
+
+    def _is_shipped(self, rel: str, sha: str | None) -> bool:
+        """File local đúng bằng bản gốc kèm trong repo → do git trả về khi deploy, không phải người dùng vừa sửa."""
+        return sha is not None and sha == self._remote_manifest.get(rel)
+
+    def _restore_reverted(self, files: dict[Path, str]) -> None:
+        """Tiến trình đang chạy mà deploy trả file về bản gốc trong repo → lấy lại bản đã lưu."""
+        for p in files:
+            try:
+                rel = self._rel(p)
+                if not self._is_shipped(rel, file_sha(Path(p))) or self._remote.get(rel) in (None, file_sha(Path(p))):
+                    continue
+                with self._lock:
+                    self._remote = self.backend.list_files()
+                    self._sync_one(rel, files[p])
+                    self._write_local_manifest()
+            except Exception as e:
+                self.last_error = f"{p}: {e}"
+                print(f"[persist] Không khôi phục được {p} sau deploy: {e}")
 
     def _push_remote_manifest(self) -> None:
         data = json.dumps(self._remote_manifest, indent=1, ensure_ascii=False).encode("utf-8")
